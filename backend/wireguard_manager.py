@@ -266,6 +266,6 @@ AllowedIPs = {client_ip}/32
                         })
             
             return stats
-        except subprocess.CalledProcessError as e:
-            logger.error(f"Failed to get interface stats: {e}")
-            return {'error': 'Failed to retrieve stats'}
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            logger.warning(f"WireGuard interface stats not available: {e}")
+            return {'interface': None, 'peers': []}
