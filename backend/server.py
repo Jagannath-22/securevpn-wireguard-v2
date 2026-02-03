@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -6,9 +6,16 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from typing import List, Optional
 import uuid
 from datetime import datetime, timezone
+
+# Import VPN models and manager
+from models import (
+    VPNClient, VPNClientCreate, VPNClientResponse, 
+    ConnectionLog, ServerStats
+)
+from wireguard_manager import WireGuardManager
 
 
 ROOT_DIR = Path(__file__).parent
@@ -19,8 +26,20 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
+# Initialize WireGuard Manager
+# In production, set SERVER_ENDPOINT to your public IP/domain
+SERVER_ENDPOINT = os.environ.get('WG_SERVER_ENDPOINT', '0.0.0.0')
+SERVER_PORT = int(os.environ.get('WG_SERVER_PORT', '51820'))
+VPN_NETWORK = os.environ.get('VPN_NETWORK', '10.8.0.0/24')
+
+wg_manager = WireGuardManager(
+    server_endpoint=SERVER_ENDPOINT,
+    server_port=SERVER_PORT,
+    vpn_network=VPN_NETWORK
+)
+
 # Create the main app without a prefix
-app = FastAPI()
+app = FastAPI(title="SecureVPN Control Plane API")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
