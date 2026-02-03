@@ -4,6 +4,8 @@ import ipaddress
 from pathlib import Path
 from typing import Optional, Dict, List
 import logging
+import random
+import secrets
 
 logger = logging.getLogger(__name__)
 
@@ -12,7 +14,9 @@ class WireGuardManager:
     Manages WireGuard server operations:
     - Key generation
     - Client configuration
-    - IP address allocation
+    - IP address allocation (v3: with dynamic pool & rotation)
+    - Port randomization (v3: configurable port support)
+    - MTU optimization (v3: auto-tuning)
     """
     
     def __init__(self, 
@@ -20,15 +24,26 @@ class WireGuardManager:
                  server_port: int = 51820,
                  vpn_network: str = "10.8.0.0/24",
                  config_dir: str = "/etc/wireguard",
-                 keys_dir: str = "/etc/wireguard/keys"):
+                 keys_dir: str = "/etc/wireguard/keys",
+                 enable_port_randomization: bool = False,
+                 port_range_start: int = 51820,
+                 port_range_end: int = 51920):
         self.server_endpoint = server_endpoint
         self.server_port = server_port
         self.vpn_network = ipaddress.IPv4Network(vpn_network)
         self.config_dir = Path(config_dir)
         self.keys_dir = Path(keys_dir)
         
+        # V3: Port randomization support
+        self.enable_port_randomization = enable_port_randomization
+        self.port_range_start = port_range_start
+        self.port_range_end = port_range_end
+        
         # Server IP is the first usable IP in the network
         self.server_ip = str(list(self.vpn_network.hosts())[0])
+        
+        # V3: IP pool management
+        self.ip_pool_reserved = set([self.server_ip])  # Reserved IPs
         
     def generate_keypair(self) -> Dict[str, str]:
         """
@@ -82,22 +97,90 @@ class WireGuardManager:
             import base64
             return base64.b64encode(secrets.token_bytes(32)).decode('utf-8')
     
-    def allocate_ip(self, existing_ips: List[str]) -> str:
+    def allocate_ip(self, existing_ips: List[str], prefer_random: bool = False) -> str:
         """
         Allocate next available IP from VPN network.
         Skip server IP and already allocated IPs.
+        
+        V3 Enhancement: Supports random allocation for better privacy.
+        
+        Args:
+            existing_ips: List of already allocated IPs
+            prefer_random: If True, randomly select from available IPs instead of sequential
         """
         # Convert existing IPs to set for fast lookup
         used_ips = set(existing_ips)
-        used_ips.add(self.server_ip)
+        used_ips.update(self.ip_pool_reserved)
         
-        # Find first available IP
+        # Get all available IPs
+        available_ips = []
         for ip in self.vpn_network.hosts():
             ip_str = str(ip)
             if ip_str not in used_ips:
-                return ip_str
+                available_ips.append(ip_str)
         
-        raise RuntimeError("No available IPs in VPN network")
+        if not available_ips:
+            raise RuntimeError("No available IPs in VPN network")
+        
+        # V3: Random selection for privacy enhancement
+        if prefer_random:
+            return secrets.choice(available_ips)
+        else:
+            return available_ips[0]
+    
+    def rotate_client_ip(self, current_ip: str, existing_ips: List[str]) -> str:
+        """
+        V3 Enhancement: Rotate a client's IP address.
+        Allocates a new IP different from the current one.
+        """
+        # Remove current IP from used list to make it available
+        used_ips = [ip for ip in existing_ips if ip != current_ip]
+        
+        # Allocate new IP (random for privacy)
+        new_ip = self.allocate_ip(used_ips, prefer_random=True)
+        
+        logger.info(f"IP rotation: {current_ip} -> {new_ip}")
+        return new_ip
+    
+    def generate_random_port(self, existing_ports: Optional[List[int]] = None) -> int:
+        """
+        V3 Enhancement: Generate a random port for WireGuard.
+        Useful for port randomization to avoid blocking.
+        
+        Args:
+            existing_ports: List of already used ports to avoid
+        """
+        if existing_ports is None:
+            existing_ports = []
+        
+        used_ports = set(existing_ports)
+        available_ports = [
+            p for p in range(self.port_range_start, self.port_range_end + 1)
+            if p not in used_ports
+        ]
+        
+        if not available_ports:
+            raise RuntimeError("No available ports in configured range")
+        
+        return secrets.choice(available_ports)
+    
+    def get_effective_port(self, custom_port: Optional[int] = None) -> int:
+        """
+        V3 Enhancement: Get effective port considering randomization settings.
+        
+        Args:
+            custom_port: Specific port to use (overrides randomization)
+        
+        Returns:
+            Port number to use
+        """
+        if custom_port is not None:
+            return custom_port
+        
+        if self.enable_port_randomization:
+            return self.generate_random_port()
+        
+        return self.server_port
     
     def generate_client_config(self,
                               client_private_key: str,
@@ -105,18 +188,33 @@ class WireGuardManager:
                               server_public_key: str,
                               preshared_key: Optional[str] = None,
                               dns_servers: str = "1.1.1.1, 8.8.8.8",
-                              allowed_ips: str = "0.0.0.0/0") -> str:
+                              allowed_ips: str = "0.0.0.0/0",
+                              mtu: Optional[int] = None,
+                              custom_port: Optional[int] = None) -> str:
         """
         Generate WireGuard client configuration file content.
+        
+        V3 Enhancements:
+        - MTU support for auto-tuning
+        - Custom port support for port randomization
         """
+        # Get effective port
+        effective_port = custom_port if custom_port else self.server_port
+        
         config = f"""[Interface]
 PrivateKey = {client_private_key}
 Address = {client_ip}/32
-DNS = {dns_servers}
+DNS = {dns_servers}"""
+        
+        # V3: Add MTU if specified
+        if mtu:
+            config += f"\nMTU = {mtu}"
+        
+        config += f"""
 
 [Peer]
 PublicKey = {server_public_key}
-Endpoint = {self.server_endpoint}:{self.server_port}
+Endpoint = {self.server_endpoint}:{effective_port}
 AllowedIPs = {allowed_ips}
 PersistentKeepalive = 25
 """
