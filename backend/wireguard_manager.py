@@ -75,9 +75,12 @@ class WireGuardManager:
                 text=True
             ).strip()
             return psk
-        except subprocess.CalledProcessError as e:
-            logger.error(f"Failed to generate preshared key: {e}")
-            raise RuntimeError("Preshared key generation failed")
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            logger.warning(f"WireGuard not available, using fallback PSK generation: {e}")
+            # Fallback: Generate mock PSK for development/testing
+            import secrets
+            import base64
+            return base64.b64encode(secrets.token_bytes(32)).decode('utf-8')
     
     def allocate_ip(self, existing_ips: List[str]) -> str:
         """
